@@ -30,8 +30,13 @@ import { useWorkoutDataStore } from '../stores/useWorkoutDataStore';
 import { useActiveWorkoutStore } from '../stores/useActiveWorkoutStore';
 import { NotificationService } from '../services/notificationService';
 import { calculateWorkoutTotalVolume } from '../services/analyticsService';
-import { normalizeString } from '../utils/stringUtils';
-import { formatWeight } from '../utils/numberUtils';
+import {
+  getPreviousSetPerformance,
+  enrichSetsWithPrevious,
+  enrichSessionWithPreviousPerformances,
+} from '../utils/previousPerformance';
+
+export { getPreviousSetPerformance, enrichSessionWithPreviousPerformances };
 
 export interface NextSetPreview {
   exerciseName: string;
@@ -139,198 +144,6 @@ export interface WorkoutContextType {
 }
 
 const WorkoutContext = createContext<WorkoutContextType>({} as WorkoutContextType);
-
-function formatSetPerf(set: WorkoutSet): string {
-  if (set.isBodyweight) {
-    const weightPrefix =
-      set.weightKg && set.weightKg > 0
-        ? `+${formatWeight(set.weightKg)}kg`
-        : set.weightKg && set.weightKg < 0
-        ? `-${formatWeight(Math.abs(set.weightKg))}kg`
-        : 'PDC';
-    if (set.reps !== undefined && set.reps > 0) {
-      return `${weightPrefix} × ${set.reps}`;
-    }
-    return weightPrefix;
-  }
-  if (set.weightKg !== undefined && set.weightKg > 0 && set.reps !== undefined && set.reps > 0) {
-    return `${set.weightKg}kg × ${set.reps}`;
-  }
-  if (set.weightKg !== undefined && set.weightKg > 0) {
-    return `${set.weightKg}kg`;
-  }
-  if (set.reps !== undefined && set.reps > 0) {
-    return `${set.reps} reps`;
-  }
-  return '-';
-}
-
-export function getPreviousSetPerformance(
-  history: WorkoutSession[],
-  exerciseId?: string,
-  exerciseName?: string,
-  setIndex: number = 1,
-  currentSessionId?: string
-): string | undefined {
-  if (!history || history.length === 0 || (!exerciseId && !exerciseName)) return undefined;
-
-  const targetExerciseId = exerciseId?.trim();
-  const targetName = exerciseName ? normalizeString(exerciseName) : '';
-
-  if (!targetExerciseId && !targetName) return undefined;
-
-  // Filtre et trie 'history' par ordre chronologique décroissant
-  // Ignore la séance en cours (currentSessionId) et ne prend que les séances ayant un statut 'completed' (ou endTime)
-  const validSessions = history
-    .filter((session) => {
-      if (!session) return false;
-      if (currentSessionId && session.id === currentSessionId) return false;
-      if (session.isException) return false;
-      return session.status === 'completed' || !!session.endTime;
-    })
-    .sort((a, b) => {
-      const timeA = a.startTime ? new Date(a.startTime).getTime() : 0;
-      const timeB = b.startTime ? new Date(b.startTime).getTime() : 0;
-      return timeB - timeA;
-    });
-
-  for (const session of validSessions) {
-    // 1. Parcours des blocs ('single' et 'circuit')
-    const blocks = session.blocks || [];
-    for (const block of blocks) {
-      if (block.type === 'single') {
-        const ex = block.exercise;
-        if (!ex) continue;
-
-        // Priorité absolue sur exerciseId, fallback secondaire sur exerciseName pour les anciens logs
-        const isMatch = (targetExerciseId && ex.exerciseId)
-          ? ex.exerciseId === targetExerciseId
-          : (targetName && ex.exerciseName ? normalizeString(ex.exerciseName) === targetName : false);
-
-        if (isMatch) {
-          const completedSets = (ex.sets || []).filter(
-            (s) => s.completed && (s.weightKg !== undefined || s.reps !== undefined)
-          );
-          if (completedSets.length > 0) {
-            const targetSet =
-              completedSets.find((s) => s.setNumber === setIndex) ||
-              completedSets[setIndex - 1] ||
-              completedSets[completedSets.length - 1];
-
-            if (targetSet) {
-              return formatSetPerf(targetSet);
-            }
-          }
-        }
-      } else if (block.type === 'circuit') {
-        const circuitExercises = block.exercises || [];
-        for (const item of circuitExercises) {
-          const exItem = item as any;
-          const isMatch = (targetExerciseId && exItem.exerciseId)
-            ? exItem.exerciseId === targetExerciseId
-            : (targetName && exItem.exerciseName ? normalizeString(exItem.exerciseName) === targetName : false);
-
-          if (isMatch && Array.isArray(exItem.sets)) {
-            const completedSets = exItem.sets.filter(
-              (s: WorkoutSet) => s.completed && (s.weightKg !== undefined || s.reps !== undefined)
-            );
-            if (completedSets.length > 0) {
-              const targetSet =
-                completedSets.find((s: WorkoutSet) => s.setNumber === setIndex) ||
-                completedSets[setIndex - 1] ||
-                completedSets[completedSets.length - 1];
-
-              if (targetSet) {
-                return formatSetPerf(targetSet);
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // 2. Parcours de session.exercises (anciens logs)
-    const exercises = session.exercises || [];
-    for (const ex of exercises) {
-      if (!ex) continue;
-
-      const isMatch = (targetExerciseId && ex.exerciseId)
-        ? ex.exerciseId === targetExerciseId
-        : (targetName && ex.exerciseName ? normalizeString(ex.exerciseName) === targetName : false);
-
-      if (isMatch) {
-        const completedSets = (ex.sets || []).filter(
-          (s) => s.completed && (s.weightKg !== undefined || s.reps !== undefined)
-        );
-        if (completedSets.length > 0) {
-          const targetSet =
-            completedSets.find((s) => s.setNumber === setIndex) ||
-            completedSets[setIndex - 1] ||
-            completedSets[completedSets.length - 1];
-
-          if (targetSet) {
-            return formatSetPerf(targetSet);
-          }
-        }
-      }
-    }
-  }
-
-  return undefined;
-}
-
-export function enrichSessionWithPreviousPerformances(
-  session: WorkoutSession,
-  history: WorkoutSession[]
-): WorkoutSession {
-  if (!session) return session;
-
-  const currentSessionId = session.id;
-
-  const updatedBlocks = session.blocks
-    ? session.blocks.map((block) => {
-        if (block.type === 'single') {
-          const ex = block.exercise;
-          const updatedSets = ex.sets.map((s) => ({
-            ...s,
-            previous:
-              getPreviousSetPerformance(
-                history,
-                ex.exerciseId,
-                ex.exerciseName,
-                s.setNumber,
-                currentSessionId
-              ) || s.previous,
-          }));
-          return { ...block, exercise: { ...ex, sets: updatedSets } };
-        }
-        return block;
-      })
-    : undefined;
-
-  const updatedExercises = session.exercises
-    ? session.exercises.map((ex) => {
-        const updatedSets = ex.sets.map((s) => ({
-          ...s,
-          previous:
-            getPreviousSetPerformance(
-              history,
-              ex.exerciseId,
-              ex.exerciseName,
-              s.setNumber,
-              currentSessionId
-            ) || s.previous,
-        }));
-        return { ...ex, sets: updatedSets };
-      })
-    : undefined;
-
-  return {
-    ...session,
-    blocks: updatedBlocks,
-    exercises: updatedExercises,
-  };
-}
 
 export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [data, setData] = useState<FitTrackerData | null>(null);
@@ -816,10 +629,19 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const currentBlocks = getSessionBlocks(prevSession);
       const updatedBlocks = currentBlocks.map((block) => {
         if (block.type === 'single' && block.exercise.id === exerciseId) {
-          const updatedSets = block.exercise.sets.map((s) => {
+          let updatedSets = block.exercise.sets.map((s) => {
             if (s.id !== setId) return s;
             return { ...s, [field]: value };
           });
+          if (field === 'type') {
+            updatedSets = enrichSetsWithPrevious(
+              updatedSets,
+              data?.history || [],
+              block.exercise.exerciseId,
+              block.exercise.exerciseName,
+              prevSession.id
+            );
+          }
           return { ...block, exercise: { ...block.exercise, sets: updatedSets } };
         }
         return block;
@@ -1053,13 +875,6 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (block.type === 'single' && block.exercise.id === exerciseId) {
         const lastSet = block.exercise.sets[block.exercise.sets.length - 1];
         const nextSetNum = block.exercise.sets.length + 1;
-        const prevPerf = getPreviousSetPerformance(
-          data?.history || [],
-          block.exercise.exerciseId,
-          block.exercise.exerciseName,
-          nextSetNum,
-          activeSession.id
-        );
         const isBw = Boolean(block.exercise.isBodyweight || lastSet?.isBodyweight);
         const newSet: WorkoutSet = {
           id: `set_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
@@ -1069,13 +884,20 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
           reps: undefined,
           rir: undefined,
           completed: false,
-          previous: prevPerf || lastSet?.previous || undefined,
+          previous: undefined,
           isBodyweight: isBw,
         };
+        const updatedSets = enrichSetsWithPrevious(
+          [...block.exercise.sets, newSet],
+          data?.history || [],
+          block.exercise.exerciseId,
+          block.exercise.exerciseName,
+          activeSession.id
+        );
 
         return {
           ...block,
-          exercise: { ...block.exercise, sets: [...block.exercise.sets, newSet] },
+          exercise: { ...block.exercise, sets: updatedSets },
         };
       }
       return block;
@@ -1127,10 +949,16 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
           isBodyweight: false,
         }));
 
-        const combinedSets = [...warmupSets, ...block.exercise.sets].map((st, idx) => ({
-          ...st,
-          setNumber: idx + 1,
-        }));
+        const combinedSets = enrichSetsWithPrevious(
+          [...warmupSets, ...block.exercise.sets].map((st, idx) => ({
+            ...st,
+            setNumber: idx + 1,
+          })),
+          data?.history || [],
+          block.exercise.exerciseId,
+          block.exercise.exerciseName,
+          activeSession.id
+        );
 
         return {
           ...block,
@@ -1171,9 +999,15 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const currentBlocks = getSessionBlocks(activeSession);
     const updatedBlocks = currentBlocks.map((block) => {
       if (block.type === 'single' && block.exercise.id === exerciseId) {
-        const filteredSets = block.exercise.sets
-          .filter((s) => s.id !== setId)
-          .map((s, idx) => ({ ...s, setNumber: idx + 1 }));
+        const filteredSets = enrichSetsWithPrevious(
+          block.exercise.sets
+            .filter((s) => s.id !== setId)
+            .map((s, idx) => ({ ...s, setNumber: idx + 1 })),
+          data?.history || [],
+          block.exercise.exerciseId,
+          block.exercise.exerciseName,
+          activeSession.id
+        );
 
         return {
           ...block,
@@ -1260,7 +1094,8 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
               exCatalogId,
               item.exerciseName,
               1,
-              activeSession.id
+              activeSession.id,
+              'normal'
             ),
           },
         ],
@@ -1510,23 +1345,20 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
             isBodyweight: isBw,
             notes: undefined,
             sessionNotes: block.exercise.sessionNotes,
-            sets: block.exercise.sets.map((s) => {
-              const prevPerf = getPreviousSetPerformance(
-                data?.history || [],
-                newExercise.id,
-                newExercise.name,
-                s.setNumber,
-                activeSession.id
-              );
-              return {
+            sets: enrichSetsWithPrevious(
+              block.exercise.sets.map((s) => ({
                 ...s,
                 isBodyweight: isBw,
-                previous: prevPerf || undefined,
+                previous: undefined,
                 weightKg: s.completed ? s.weightKg : undefined,
                 reps: s.completed ? s.reps : undefined,
                 rir: s.completed ? s.rir : undefined,
-              };
-            }),
+              })),
+              data?.history || [],
+              newExercise.id,
+              newExercise.name,
+              activeSession.id
+            ),
           },
         };
       }
