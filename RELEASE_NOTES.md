@@ -1,3 +1,15 @@
+🎉 Nouveautés de la version 1.8.1 :
+
+🎯 Previous Intelligent par Type de Série
+- Correspondance exacte par type de série (`Normale`, `Échauffement`, `Drop Set`, `AMRAP`, `Échec`) : chaque série compare désormais sa performance précédente au même rang dans son propre type (ex. 1re Normale ↔ 1re Normale, 1er Échauffement ↔ 1er Échauffement).
+- Recalcul instantané du `Previous` sur toutes les séries de l'exercice dès qu'on change un type de série, ajoute/supprime une série, insère des échauffements via le générateur ou remplace un exercice (sans toucher aux poids/reps déjà saisis).
+- Affichage strict (`-`) lorsqu'un type ou un rang n'existait pas dans la dernière séance valide de l'exercice (plus de duplication trompeuse ni de mélange entre échauffement et séries de travail).
+
+🔧 Fiabilité & Qualité
+- Correction de règles React Hooks (`ActivitySummaryCard`, `PastSessionDetailModal`, `WorkoutDurationWidget`) et compatibilité ESLint 10 dans la CI.
+
+---
+
 🎉 Nouveautés de la version 1.8.0 :
 
 ⚡ Architecture, Performances & Fiabilité
